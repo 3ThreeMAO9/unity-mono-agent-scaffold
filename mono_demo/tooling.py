@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import urllib.request
 
 from offline_il import tooling as il_tools
@@ -58,6 +59,13 @@ def _discover_unity_mono_bundle() -> tuple[Path, Path, Path] | None:
 
 def check_runtime() -> dict:
     config = manifest()
+    if sys.platform == "win32":
+        raise FileNotFoundError(
+            "原生桥接层（Frida CModule + Unity Mono）仅支持 macOS arm64，Windows 上无法运行："
+            "它依赖 libmonobdwgc-2.0.dylib / libmono-native.dylib 等 macOS 动态库与 clang/install_name_tool 工具链。"
+            "纯 Python 层（协议/策略/存储/HTTP 服务）在 Windows 上可正常运行："
+            "可执行 python -m tools.run_tests fast 与 python tools/evaluate_policy_benchmark.py --policy warrior_beam。"
+        )
     rt_env = os.environ.get("MONO_RUNTIME_DYLIB_PATH", "").strip()
     cor_env = os.environ.get("MONO_CORLIB_DLL_PATH", "").strip()
     nat_env = os.environ.get("MONO_NATIVE_DYLIB_PATH", "").strip()
