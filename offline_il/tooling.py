@@ -45,7 +45,10 @@ def work_root() -> Path:
 
 
 def dotnet_path() -> Path:
-    return toolchain_root() / "dotnet/dotnet"
+    base = toolchain_root() / "dotnet/dotnet"
+    if sys.platform == "win32":
+        return base.with_suffix(".exe")
+    return base
 
 
 def ilspy_path() -> Path:
@@ -131,20 +134,39 @@ def download(url: str, destination: Path, expected: str) -> dict:
 
 
 def bootstrap() -> None:
-    if sys.platform != "darwin" or platform.machine() != "arm64":
-        raise ValueError("The pinned toolchain is specifically for macOS arm64.")
     manifest = json.loads(MANIFEST.read_text())
     sdk, ilspy = manifest["sdk"], manifest["ilspycmd"]
+    is_win = sys.platform == "win32"
+    if not is_win and (sys.platform != "darwin" or platform.machine() != "arm64"):
+        raise ValueError("The pinned toolchain is specifically for macOS arm64 or Windows x64.")
     environment()
+    if is_win:
+        win_sdk = manifest.get("sdk_windows", {})
+        sdk_url = win_sdk.get("url", f"https://builds.dotnet.microsoft.com/dotnet/Sdk/{sdk['version']}/dotnet-sdk-{sdk['version']}-win-x64.zip")
+        sdk_sha = win_sdk.get("sha512", "")
+        sdk_file = LOCAL / f"downloads/dotnet-sdk-{sdk['version']}-win-x64.zip"
+        if not sdk_sha:
+            raise ValueError("sdk_windows.sha512 is not declared in toolchain.json; refusing unverified download.")
+    else:
+        sdk_url, sdk_sha = sdk["url"], sdk["sha512"]
+        sdk_file = LOCAL / f"downloads/dotnet-sdk-{sdk['version']}-osx-arm64.tar.gz"
     receipts = [
-        download(sdk["url"], LOCAL / f"downloads/dotnet-sdk-{sdk['version']}-osx-arm64.tar.gz", sdk["sha512"]),
+        download(sdk_url, sdk_file, sdk_sha),
         download(ilspy["url"], LOCAL / f"downloads/ilspycmd.any.{ilspy['version']}.nupkg",
                  base64.b64decode(ilspy["sha512_base64"]).hex()),
     ]
-    if not DOTNET.exists():
+    if not dotnet_path().exists():
         (LOCAL / "dotnet").mkdir(exist_ok=True)
-        with tarfile.open(ROOT / receipts[0]["file"], "r:gz") as archive:
-            archive.extractall(LOCAL / "dotnet", filter="data")
+        if is_win:
+            with zipfile.ZipFile(ROOT / receipts[0]["file"]) as archive:
+                for entry in archive.infolist():
+                    target = Path(entry.filename)
+                    if target.is_absolute() or ".." in target.parts:
+                        raise ValueError("Unsafe path in official SDK package.")
+                archive.extractall(LOCAL / "dotnet")
+        else:
+            with tarfile.open(ROOT / receipts[0]["file"], "r:gz") as archive:
+                archive.extractall(LOCAL / "dotnet", filter="data")
     if not ILSPY.exists():
         (LOCAL / "ilspy").mkdir(exist_ok=True)
         with zipfile.ZipFile(ROOT / receipts[1]["file"]) as archive:
