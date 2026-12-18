@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +24,30 @@ GAME_SERVICE_ACTIVE = ROOT / "local/game-service/active.json"
 def _pid_alive(pid: Any) -> bool:
     if type(pid) is not int or pid <= 0:
         return False
+    if sys.platform == "win32":
+        # os.kill(pid, 0) is NOT a liveness probe on Windows: CPython maps it
+        # to TerminateProcess(pid, 0) and would kill the service. Use the
+        # Win32 process APIs instead.
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True

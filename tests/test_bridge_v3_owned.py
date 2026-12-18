@@ -110,7 +110,7 @@ class BridgeV3OwnedScaffoldIntegrationTests(unittest.TestCase):
                 try:
                     active_file = tdir / "active.json"
                     active_file.write_text(json.dumps({
-                        "game_service_pid": MacProcesses().uid and __import__("os").getpid(),
+                        "game_service_pid": __import__("os").getpid(),
                         "read_url": f"http://127.0.0.1:{read_srv.server_port}/v1/read",
                     }), encoding="utf-8")
                     via_http = probe.eval_path("SceneMgr.s_instance.m_mode", active_file=active_file)

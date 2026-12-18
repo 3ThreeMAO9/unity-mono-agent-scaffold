@@ -21,6 +21,7 @@ interpreter startup, so no source file needs to import it explicitly.
 """
 from __future__ import annotations
 
+import io as _io
 import os as _os
 import stat as _statmod
 import sys as _sys
@@ -46,10 +47,53 @@ def install() -> None:
         _os.O_NOFOLLOW = 0
 
     # ---- POSIX permission bit emulation ----------------------------------
+    # Windows ignores POSIX bits, so requested modes are remembered and
+    # overlaid on stat(). The table is persisted under local/ so directories
+    # and files created by one process (or run) still report the same mode
+    # in later processes; otherwise every fresh process would see 0o777 and
+    # the private-directory guards would refuse previously created paths.
     _modes = {}          # normalized path -> requested POSIX mode
     _fake_links = set()  # normalized paths standing in for symlinks
     _fd_paths = {}       # fd -> normalized path
     _lock = _threading.RLock()
+    _real_chmod = _os.chmod
+    _real_open = _os.open
+    _real_close = _os.close
+    _real_stat = _os.stat
+    _real_lstat = _os.lstat
+    _real_fstat = _os.fstat
+    _real_mkdir = _os.mkdir
+    _mode_store = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "local", ".posix-modes.json")
+
+    def _load_mode_store():
+        try:
+            import json as _json
+            with _io.open(_mode_store, "r", encoding="utf-8") as fh:
+                data = _json.load(fh)
+            if isinstance(data, dict):
+                for key, value in data.items():
+                    if isinstance(key, str) and isinstance(value, int):
+                        _modes[key] = value & 0o7777
+        except Exception:
+            pass
+
+    def _save_mode_store():
+        try:
+            import json as _json
+            if len(_modes) > 4000:
+                for key in [k for k in _modes if not _os.path.exists(k)]:
+                    _modes.pop(key, None)
+            store_dir = _os.path.dirname(_mode_store)
+            if not _os.path.isdir(store_dir):
+                _real_mkdir(store_dir)
+            tmp = _mode_store + ".tmp"
+            with _io.open(tmp, "w", encoding="utf-8") as fh:
+                _json.dump(_modes, fh)
+            _os.replace(tmp, _mode_store)
+        except Exception:
+            pass
+
+    _load_mode_store()
 
     def _norm(p):
         try:
@@ -64,14 +108,6 @@ def install() -> None:
             if key == link or key.startswith(link + "\\") or key.startswith(link + "/"):
                 return True
         return False
-
-    _real_chmod = _os.chmod
-    _real_open = _os.open
-    _real_close = _os.close
-    _real_stat = _os.stat
-    _real_lstat = _os.lstat
-    _real_fstat = _os.fstat
-    _real_mkdir = _os.mkdir
 
     class _StatProxy:
         """Delegate every attribute to a real stat_result except st_mode.
@@ -119,6 +155,7 @@ def install() -> None:
             key = _norm(path)
             if key is not None:
                 _modes[key] = mode & 0o7777
+                _save_mode_store()
         return _real_chmod(path, mode, *args, **kwargs)
 
     def open(path, flags, mode=0o777, *args, **kwargs):
@@ -127,6 +164,7 @@ def install() -> None:
         with _lock:
             if flags & _os.O_CREAT and key is not None:
                 _modes[key] = mode & 0o7777
+                _save_mode_store()
             if key is not None:
                 _fd_paths[fd] = key
         return fd
@@ -142,6 +180,7 @@ def install() -> None:
             key = _norm(path)
             if key is not None:
                 _modes[key] = mode & 0o7777
+                _save_mode_store()
         return result
 
     def stat(path, *args, **kwargs):

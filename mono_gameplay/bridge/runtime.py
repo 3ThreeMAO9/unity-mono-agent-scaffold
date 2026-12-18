@@ -202,12 +202,32 @@ def build_engine_script_source(
             "#define mono_gchandle_get_target wb_get_handle_target\n"
             "#define mono_gchandle_free wb_free_handle\n",
         )
-        # Windows x64 inserts __chkstk for stack frames > 4KB. The 16KB
-        # local_args buffers push the hook callbacks over that threshold;
-        # making them static keeps frames small and avoids the stack probe.
+        # Windows x64 inserts __chkstk for stack frames > 4KB and the tcc-based
+        # CModule has no such import. Keep the small locals on the stack and
+        # move the 16KB args_json copy into a writable JS-allocated buffer
+        # passed as the `engine_scratch` data import. (CModule statics must NOT
+        # be used: Frida maps the module's data pages PAGE_EXECUTE_READ, so
+        # writing to a static faults and hangs the intercepted thread.)
+        c_source = c_source.replace(
+            "#define MAX_OPT_ROOTS 4",
+            "#define MAX_OPT_ROOTS 4\nextern char engine_scratch[MAX_ARGS_BYTES];",
+            1,
+        )
         c_source = c_source.replace(
             "char local_channel[64], local_req[40], local_args[MAX_ARGS_BYTES];",
-            "static char local_channel[64], local_req[40], local_args[MAX_ARGS_BYTES];",
+            "char local_channel[64], local_req[40];",
+        )
+        c_source = c_source.replace(
+            "memcpy(local_args, read_mailbox.args_json, sizeof(local_args));",
+            "memcpy(engine_scratch, read_mailbox.args_json, MAX_ARGS_BYTES);",
+        )
+        c_source = c_source.replace(
+            "memcpy(local_args, command_mailbox.args_json, sizeof(local_args));",
+            "memcpy(engine_scratch, command_mailbox.args_json, MAX_ARGS_BYTES);",
+        )
+        c_source = c_source.replace(
+            "mono_string_new(domain, local_args)",
+            "mono_string_new(domain, engine_scratch)",
         )
         js_name = "resident_agent_win.js"
     config = {

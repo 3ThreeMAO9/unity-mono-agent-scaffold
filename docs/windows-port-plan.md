@@ -9,8 +9,8 @@ README 所述的「4 处宿主系统胶水」是主干，实际展开为下列�
 |---|---|---|
 | 2. 进程身份 libproc | ✅ 已完成 | `mono_probe/process.py` 新增 `WindowsProcesses`（kernel32 OpenProcess / GetProcessTimes / QueryFullProcessImageNameW），`MacProcesses.__new__` 在 win32 委托给它 |
 | 3. 文件锁 fcntl.flock | ✅ 已完成 | `platform_compat.py` 用 `msvcrt.locking` 实现 flock（LOCK_EX/SH/NB/UN） |
-| 1. Frida 挂钩模块名 | ⬜ 待做 | `resident_agent.js` 里 `libmonobdwgc-2.0.dylib` → Windows Mono DLL 名 |
-| 4. 时钟/线程基元 + 编译链 | ⬜ 待做 | `mach_absolute_time` → `QueryPerformanceCounter`；`pthread_main_np` → Windows 主线程检测；clang arm64 → MinGW-w64 GCC |
+| 1. Frida 挂钩模块名 | ✅ 已完成 | Windows 使用 `resident_agent_win.js`，挂钩 `mono-2.0-sgen.dll`（官方 Mono 6.12 x64）；`build_engine_script_source` 对 Unity 私有符号做等价映射 |
+| 4. 时钟/线程基元 + 编译链 | ✅ 已完成 | `mach_absolute_time` → `QueryPerformanceCounter` NativeCallback；`pthread_main_np` → Windows 主线程检测；clang arm64 → MinGW-w64 GCC + 导入库 |
 
 ## 详细改造清单
 
@@ -75,30 +75,37 @@ README 所述的「4 处宿主系统胶水」是主干，实际展开为下列�
 | 依赖与工具链 | ✅ Python 依赖、Mono 6.12 sgen 运行时、MinGW GCC、.NET SDK 10.0.403 win-x64、官方 Mono 头文件全部就位 |
 | `build_all()` 编译 | ✅ LabFixtures.dll / v3-owned-host.exe / LabBridgeDemo.dll 全部编译成功 |
 | owned-host 启动 | ✅ 初始化 Mono、加载程序集、打印 ready 协议 |
-| Frida 附加 | ✅ 可附加到 owned-host（测试运行器上下文） |
+| Frida 附加 | ✅ 可附加到 owned-host |
 | Frida CModule 编译加载 | ✅ TypeScript/JS 脚本通过 identity / nonce / 符号解析校验 |
 | contract 测试 | ✅ 3/3 全绿 |
-| owned 集成测试 | ⚠️ 7 个测试中 wrong_nonce 等校验类通过；涉及 ExecuteTasks seam 的测试因 Frida hook 回调期间脚本被销毁而未通过（见下） |
+| owned 集成测试 | ✅ 7/7 全绿（400KB 读取与 GC 句柄平衡、顺序重连、反射探针 + HTTP 只读路由、命令抢占与取消、零派发预检与 unknown 解析、三层 HTTP 对局闭环） |
 
-## 遗留问题：Windows x64 hook 回调期间 Frida 脚本被销毁
+## 已解决的问题（根因记录）
 
-在 Windows 上，Frida 脚本加载后，当 `execute_read` 触发 `pump_tick` → hook 拦截
-`mono_runtime_invoke`（ExecuteTasks）时，Frida 脚本会被销毁（`script has been destroyed`），
-导致 read 超时。已排除的原因：
+### 1. Windows x64 hook 回调期间脚本被销毁、`tick` 挂起（已修复）
 
-- 不是 owned-host 进程崩溃（进程仍存活，poll() 为 None）
-- 不是 path/identity/nonce 校验（均已通过）
-- 不是缺导出符号（已用 mono_class_vtable + gchandle shim 解决）
-- 不是 __chkstk 栈探测（已把大局部数组改为 static，链接不再需要）
-- 不是主线程检测语义（已修正并尝试恒真）
+**现象**：`execute_read` 提交后 `pump_tick()` 不返回，随后任何 RPC 报 `script has been destroyed`，但 owned-host 进程仍存活。
 
-推断为 Frida 17.24.3 在 Windows x64 上对 CModule hook 回调 + 官方 Mono（非 Unity Mono）
-调用约定的深层兼容性问题。macOS arm64 是项目唯一官方验证平台；此残留问题属于
-原生桥接层的平台边界，纯 Python 层（协议/策略/评测/HTTP 服务）不受影响。
+**定位过程**：
+- 纯 JS `Interceptor.attach` 钩 `mono_runtime_invoke` / `mono_runtime_try_invoke` 正常，排除 Gum 本身；
+- 最小 CModule 回调（计数、调用 `QueryPerformanceCounter` NativeCallback、主线程回调）均正常；
+- 截断 `execute_read_mailbox` 发现卡点在 `memcpy(local_channel, read_mailbox.channel, 64)`；
+- 挂起时抓主线程上下文：RIP 固定停在 frida-agent 内置 `memcpy` 的 `vmovdqu %ymm1,-0x40(%rcx,%r9,1)`，目标地址页保护为 `0x20 = PAGE_EXECUTE_READ`（源页为 `PAGE_READWRITE`）。写只读页触发访问违例，Frida 异常处理使该指令被反复重试，主线程永久卡死并销毁脚本。
 
-若需继续攻克，建议方向：
-1. 用 Frida 的 `enable_debugger` / `FRIDA_DEBUG` 环境变量捕获脚本销毁前的 native 异常；
-2. 逐步精简 CModule hook 回调（先只计数，不调用 g_atomic_* / gum API）定位崩溃点；
-3. 考虑用 Frida 的 `Interceptor.attach` + 纯 JS 回调替代 CModule（性能较低但可绕开 tcc 限制）；
-4. 或改用 Unity Editor for Windows 自带的 mono-2.0-bdwgc.dll（与项目原始设计一致），
-   而非官方 Mono 6.12 的 sgen 版本。
+**根因**：Windows 适配时为避开 `__chkstk` 导入，把 `local_channel / local_req / local_args` 改成了 `static`，而 Frida CModule（tcc）的静态数据页在加载后被映射为只读（RX）。**CModule 内的静态变量不可写**。
+
+**修复**：撤销 `static` 改写；小缓冲（`local_channel[64]`、`local_req[40]`、`local_roots`、`local_opts`，合计 < 1KB）留在栈上（帧小于 4KB，不需要 `__chkstk`）；16KB 的 `args_json` 拷贝改用 JS 侧 `Memory.alloc(16384)` 的可写缓冲，通过 `engine_scratch` 数据 import 传给 CModule（`mono_gameplay/bridge/runtime.py`、`resident_agent_win.js`）。
+
+### 2. `probe._pid_alive` 在 Windows 上误用 `os.kill(pid, 0)`（已修复）
+
+CPython 在 Windows 上把 `os.kill(pid, 0)` 映射为 `TerminateProcess(pid, 0)`，不是存活探测，会真的杀掉目标进程。改为 Win32 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `GetExitCodeProcess == STILL_ACTIVE`。同时修正 `tests/test_bridge_v3_owned.py` 中 `MacProcesses().uid and os.getpid()`（Windows 上 `geteuid() == 0` 为假值，导致写入的 `game_service_pid` 为 0）。
+
+### 3. POSIX 权限位模拟跨进程失效（已修复）
+
+`platform_compat.py` 的权限位覆盖表原先只存在进程内存中，新进程看到已有目录的真实 `0o777` 会拒绝通过私有目录校验（`local/probe-errors`、租约、日志）。现将权限表持久化到 `local/.posix-modes.json`，并在 `chmod/mkdir/open(O_CREAT)` 时更新，跨进程/跨次运行一致。
+
+## 说明
+
+- 官方 Mono 6.12 x64 的 `mono-2.0-sgen.dll` 缺少 Unity 私有导出 `mono_unity_class_try_get_vtable` 与 `mono_gchandle_*_v2`：前者映射为标准 `mono_class_vtable`，后者在 C 侧注入 `wb_*_handle` shim 以保持 `void*` 句柄语义（与 `owned_host_win.c` 的 shim 一致）。
+- Windows 上 `Process.mainModule` 可能指向 Frida 注入的辅助 DLL，`resident_agent_win.js` 改为在 `Process.enumerateModules()` 中按可执行文件全路径查找 owned-host 镜像。
+- 若后续换用 Unity Editor for Windows 自带的 `mono-2.0-bdwgc.dll`，可去掉上述符号映射/shim，但当前官方 Mono 6.12 方案已通过全部 owned 集成测试。

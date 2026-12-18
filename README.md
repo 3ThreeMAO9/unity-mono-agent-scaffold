@@ -48,9 +48,9 @@
   3. `mono_probe/target_lock.py` 中的 `fcntl.flock` 替换为跨平台文件锁；
   4. `resident_engine.c` 的 `mach_absolute_time` 与 `mono_demo/tooling.py` 编译链切换为目标平台工具链。
 
-### Windows 运行说明（原生桥接层除外）
+### Windows 运行说明
 
-本仓库已在 Windows 11 + Python 3.13 上完成适配，**纯 Python 层（协议 / 策略 / 存储 / 三层 HTTP 服务中的 Policy Service）可完整运行**；项目自带的 `platform_compat.py` 提供 POSIX 兼容层，`mono_probe/process.py` 增加了 `WindowsProcesses`。
+本仓库已在 Windows 11 + Python 3.13 上完成适配，**纯 Python 层与 Frida 原生桥接层（含真实 `owned-v3-host` 读写、三层 HTTP 对局闭环）均可运行**。项目自带的 `platform_compat.py` 提供 POSIX 兼容层，`mono_probe/process.py` 增加了 `WindowsProcesses`。
 
 1. **安装依赖并启用兼容层**（PowerShell）：
    ```powershell
@@ -59,21 +59,32 @@
    .\local\mono-probe-venv\Scripts\python.exe tools\enable_windows_compat.py
    ```
    `enable_windows_compat.py` 会在 venv 的 `site-packages` 写入 `sitecustomize.py`，自动加载 `platform_compat.py`。每次新建 venv 后执行一次即可。若仓库从 Git 检出时为 CRLF，需先执行 `git config core.autocrlf false` 并以 LF 重新检出，否则策略描述符的源码字节哈希会与固定值不符。
+   兼容层把 POSIX 权限位记录持久化在 `local/.posix-modes.json`，使跨进程的私有目录校验（`local/probe-errors`、租约、日志）行为一致。
 
-2. **运行离线测试与策略评测**（均已验证通过）：
+2. **准备 Windows 原生工具链**（均放在 gitignore 的 `local/` 下）：
+   - **Mono 运行时**：官方 Mono 6.12.0 x64 MSI（MIT）解压后，将 `bin/mono-2.0-sgen.dll`、`lib/mono/4.5/mscorlib.dll`、`libmono-btls-shared.dll` 放入 `local/mono-runtime-win/runtime/`（官方 Mono 没有 Unity 私有符号 `mono_unity_class_try_get_vtable` 与 `*_v2` GC 句柄 API，Windows 适配在脚本层做了等价映射与 shim）；`mono_demo/tooling.py` 会用 MinGW-w64 GCC + 生成的导入库 `libmono-2.0-sgen.dll.a` 编译 `v3-owned-host.exe`。
+   - **C 头文件**：`local/mono-demo/include/` 放置 Mono 头文件（26 个）。
+   - **.NET SDK**：`local/offline-il/dotnet/`（`offline_il.tooling.bootstrap` 自动下载 `dotnet-sdk-10.0.403-win-x64`）。
+   - **GCC**：MSYS2 MinGW-w64（`C:\msys64\mingw64\bin\gcc.exe`，需在 PATH 中）。
+
+3. **运行离线测试与策略评测**（均已验证通过）：
    ```powershell
    .\local\mono-probe-venv\Scripts\python.exe -m tools.run_tests fast
+   .\local\mono-probe-venv\Scripts\python.exe -m tools.run_tests contract
+   .\local\mono-probe-venv\Scripts\python.exe -m tools.run_tests owned
    .\local\mono-probe-venv\Scripts\python.exe tools\evaluate_policy_benchmark.py --policy warrior_beam
    ```
 
-3. **单独启动 Policy Service**（已验证 `:18765` 监听、`/v1/policies` 返回策略列表）：
+4. **单独启动 Policy Service**（已验证 `:18765` 监听、`/v1/policies` 返回策略列表）：
    ```powershell
    .\local\mono-probe-venv\Scripts\python.exe -m mono_gameplay.policy_service --host 127.0.0.1 --port 18765 --default-policy random --records local\verify-policy
    ```
 
-4. **原生桥接层（Windows 适配进展）**：项目已将 README 所述的 4 处宿主胶水移植到 Windows x64——进程身份（`WindowsProcesses`）、文件锁（`platform_compat` 的 msvcrt flock）、Frida 模块名（`resident_agent_win.js`）、时钟与编译链（QPC + MinGW GCC）。`contract` 测试 3/3 全绿；`build_all()` 能编译出自建靶机 `v3-owned-host.exe` 与两个 C# 程序集；`owned` 测试中的进程启动、Frida 附加、CModule 编译加载、nonce 校验均通过。
+5. **原生桥接层（Windows 适配状态）**：README 所述的 4 处宿主胶水已全部移植到 Windows x64——进程身份（`WindowsProcesses`）、文件锁（`platform_compat` 的 msvcrt flock）、Frida 模块名（`resident_agent_win.js`，挂钩 `mono-2.0-sgen.dll`）、时钟与编译链（`QueryPerformanceCounter` + MinGW GCC）。验证结果：
+   - `build_all()` 编译 `LabFixtures.dll` / `v3-owned-host.exe` / `LabBridgeDemo.dll` 成功；
+   - `contract` 3/3 全绿；`owned` 7/7 全绿（真实 Frida 附加、CModule 加载、400KB 读取与 GC 句柄平衡、顺序重连、反射探针、命令抢占与取消、零派发预检、三层 HTTP 对局闭环）。
 
-   但完整 `owned` 集成（ExecuteTasks seam 上的真实读写）在 Windows 上仍有残留问题：Frida hook 回调期间脚本被销毁，导致读取超时。这被判定为 Frida 17.24.3 Windows x64 与官方 Mono（非 Unity Mono）组合的深层兼容性边界，纯 Python 层不受影响。详细状态与后续攻克方向见 [`docs/windows-port-plan.md`](docs/windows-port-plan.md)。
+   详细改造点、Windows 平台差异与已解决问题的根因分析见 [`docs/windows-port-plan.md`](docs/windows-port-plan.md)。
 
 > 注：批量运行 `fast` 测试时，若沙箱对临时目录的批量删除设置了阈值，少数使用 `TemporaryDirectory` 的用例可能在清理阶段被环境拦截；单独运行这些用例均通过，属测试环境限制而非代码缺陷。
 

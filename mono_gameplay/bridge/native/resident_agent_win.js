@@ -104,16 +104,21 @@ if (IS_WINDOWS) {
 const engineStateBuf = Memory.alloc(4096);
 const readMailboxBuf = Memory.alloc(557056);
 const commandMailboxBuf = Memory.alloc(98304);
+// Writable 16KB scratch for args_json copies inside the CModule hook path.
+// CModule's own static data pages are mapped execute-read only on Windows,
+// so the C code must not write into its own statics.
+const scratchBuf = Memory.alloc(16384);
 
 const imports = {
   engine_state: engineStateBuf,
   read_mailbox: readMailboxBuf,
   command_mailbox: commandMailboxBuf,
+  engine_scratch: scratchBuf,
   engine_pthread_main_np: pthreadMainFn,
   engine_mach_time: machTimeFn
 };
-// No __chkstk import: CModule stack frames are kept under the Windows x64
-// 4KB probe threshold by making the large local_args buffers static.
+// No __chkstk import: CModule stack frames stay under the Windows x64 4KB
+// probe threshold because the large args buffer lives in `scratchBuf`.
 
 for (const name of ENGINE_CONFIG.exports) {
   const sym = monoRuntime.findExportByName(name);
@@ -184,6 +189,7 @@ globalThis.__v3BridgeEngineLifetime = {
   engineStateBuf,
   readMailboxBuf,
   commandMailboxBuf,
+  scratchBuf,
   readCopyBuf,
   cmdCopyBuf,
   rootsBuf,
