@@ -129,6 +129,12 @@ def environment() -> dict[str, str]:
         if key.startswith(("MONO_", "DYLD_")):
             env.pop(key)
     env["MONO_PATH"] = str(LOCAL / "lib/mono/4.5")
+    if sys.platform == "win32":
+        # Windows DLL loader finds mono-2.0-sgen.dll via PATH (no rpath).
+        runtime_dir = str(Path(check_runtime()["runtime"]["path"]).parent)
+        current_path = env.get("PATH", "")
+        if runtime_dir not in current_path:
+            env["PATH"] = runtime_dir + os.pathsep + current_path
     return env
 
 

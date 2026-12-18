@@ -169,10 +169,39 @@ def build_engine_script_source(
     c_source = (builder.NATIVE_DIR / "resident_engine.c").read_text(encoding="utf-8")
     js_name = "resident_agent.js"
     if is_windows:
-        # Official Mono lacks Unity's private vtable accessor; use the public
-        # mono_class_vtable instead (same signature/semantics for our fixtures).
-        exports = ["mono_class_vtable" if e == "mono_unity_class_try_get_vtable" else e for e in exports]
-        c_source = c_source.replace("mono_unity_class_try_get_vtable", "mono_class_vtable")
+        # Official Mono lacks Unity's private vtable accessor and the *_v2 GC
+        # handle API. Map to the public equivalents and inject shims that
+        # reproduce Unity's pointer-typed handle semantics on uint32 handles.
+        rename = {
+            "mono_unity_class_try_get_vtable": "mono_class_vtable",
+            "mono_gchandle_new_v2": "mono_gchandle_new",
+            "mono_gchandle_get_target_v2": "mono_gchandle_get_target",
+            "mono_gchandle_free_v2": "mono_gchandle_free",
+        }
+        exports = [rename.get(e, e) for e in exports]
+        for old, new in rename.items():
+            c_source = c_source.replace(old, new)
+        # Replace the extern declarations (official API returns uint32) with
+        # pointer-typed shims so the rest of the CModule code is unchanged.
+        shim = (
+            "extern guint32 mono_gchandle_new(gpointer obj, gboolean pinned);\n"
+            "extern gpointer mono_gchandle_get_target(guint32 gchandle);\n"
+            "extern void mono_gchandle_free(guint32 gchandle);\n"
+            "static gpointer wb_new_handle(gpointer obj, gboolean pinned) {\n"
+            "  return (gpointer)(guintptr)mono_gchandle_new(obj, pinned);\n}\n"
+            "static gpointer wb_get_handle_target(gpointer h) {\n"
+            "  return mono_gchandle_get_target((guint32)(guintptr)h);\n}\n"
+            "static void wb_free_handle(gpointer h) {\n"
+            "  mono_gchandle_free((guint32)(guintptr)h);\n}\n"
+        )
+        c_source = c_source.replace(
+            "extern gpointer mono_gchandle_new(gpointer obj, gboolean pinned);\n"
+            "extern gpointer mono_gchandle_get_target(gpointer gchandle);\n"
+            "extern void mono_gchandle_free(gpointer gchandle);\n",
+            shim + "#define mono_gchandle_new wb_new_handle\n"
+            "#define mono_gchandle_get_target wb_get_handle_target\n"
+            "#define mono_gchandle_free wb_free_handle\n",
+        )
         js_name = "resident_agent_win.js"
     config = {
         "pid": target.pid,

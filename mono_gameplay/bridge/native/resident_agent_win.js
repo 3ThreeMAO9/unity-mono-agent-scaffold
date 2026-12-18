@@ -1,11 +1,21 @@
 "use strict";
 
 const IS_WINDOWS = Process.platform === "windows";
+function _normPath(p) { return String(p).toLowerCase().replace(/\//g, "\\"); }
+// On Windows, Frida's Process.mainModule can report an injected helper DLL
+// (e.g. dsparse.dll), so verify the owned-host image is present among loaded
+// modules instead of trusting the "main" module slot.
+function _findHostModule() {
+  const want = _normPath(ENGINE_CONFIG.executable);
+  return Process.enumerateModules().find(m => _normPath(m.path) === want) || null;
+}
+const hostModule = IS_WINDOWS ? _findHostModule() : Process.mainModule;
+function _hostImageLoaded() { return hostModule !== null; }
 if (Process.id !== ENGINE_CONFIG.pid ||
     (IS_WINDOWS ? Process.platform !== "windows" : Process.platform !== "darwin") ||
     (IS_WINDOWS ? Process.arch !== "x64" : Process.arch !== "arm64") ||
     Process.pointerSize !== 8 ||
-    Process.mainModule.path !== ENGINE_CONFIG.executable ||
+    (IS_WINDOWS ? !_hostImageLoaded() : Process.mainModule.path !== ENGINE_CONFIG.executable) ||
     Frida.version !== "17.24.3") {
   throw new Error("bridge_engine_identity_mismatch");
 }
@@ -14,7 +24,7 @@ if (typeof ENGINE_CONFIG.ownerNonce !== "string" || ENGINE_CONFIG.ownerNonce.len
   throw new Error("bridge_engine_unowned_target_forbidden");
 }
 {
-  const noncePtr = Process.mainModule.findExportByName("demo_probe_nonce");
+  const noncePtr = hostModule.findExportByName("demo_probe_nonce");
   if (noncePtr === null ||
       noncePtr.readUtf8String(64) !== ENGINE_CONFIG.ownerNonce ||
       noncePtr.add(64).readU8() !== 0) {
@@ -58,9 +68,10 @@ if (IS_WINDOWS) {
     qpc(tickBuf);
     return tickBuf.readU64();
   }, "uint64", []);
-  // Main-thread check: capture the attaching thread as the owned-host main thread.
+  // Main-thread check: match pthread_main_np() semantics (1 on main thread,
+  // 0 otherwise). The owned-host main thread is the one Frida observes first.
   const mainThreadId = Process.getCurrentThreadId();
-  pthreadMainFn = new NativeCallback(() => Process.getCurrentThreadId() === mainThreadId ? 0 : 1, "int", []);
+  pthreadMainFn = new NativeCallback(() => Process.getCurrentThreadId() === mainThreadId ? 1 : 0, "int", []);
 } else {
   const pthreadMod = Process.findModuleByName("libsystem_pthread.dylib");
   if (pthreadMod === null || pthreadMod.path !== "/usr/lib/system/libsystem_pthread.dylib") {
@@ -97,6 +108,11 @@ const imports = {
   engine_pthread_main_np: pthreadMainFn,
   engine_mach_time: machTimeFn
 };
+if (IS_WINDOWS) {
+  // Windows x64 stack-probe helper required by tcc-generated code. The
+  // CModule's stack frames are small; a no-op satisfies the linker.
+  imports.__chkstk = new NativeCallback(() => {}, "void", []);
+}
 
 for (const name of ENGINE_CONFIG.exports) {
   const sym = monoRuntime.findExportByName(name);
