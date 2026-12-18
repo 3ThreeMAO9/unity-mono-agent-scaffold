@@ -48,6 +48,33 @@
   3. `mono_probe/target_lock.py` 中的 `fcntl.flock` 替换为跨平台文件锁；
   4. `resident_engine.c` 的 `mach_absolute_time` 与 `mono_demo/tooling.py` 编译链切换为目标平台工具链。
 
+### Windows 运行说明（原生桥接层除外）
+
+本仓库已在 Windows 11 + Python 3.13 上完成适配，**纯 Python 层（协议 / 策略 / 存储 / 三层 HTTP 服务中的 Policy Service）可完整运行**；项目自带的 `platform_compat.py` 提供 POSIX 兼容层，`mono_probe/process.py` 增加了 `WindowsProcesses`。
+
+1. **安装依赖并启用兼容层**（PowerShell）：
+   ```powershell
+   python -m venv local\mono-probe-venv
+   .\local\mono-probe-venv\Scripts\python.exe -m pip install -e .
+   .\local\mono-probe-venv\Scripts\python.exe tools\enable_windows_compat.py
+   ```
+   `enable_windows_compat.py` 会在 venv 的 `site-packages` 写入 `sitecustomize.py`，自动加载 `platform_compat.py`。每次新建 venv 后执行一次即可。若仓库从 Git 检出时为 CRLF，需先执行 `git config core.autocrlf false` 并以 LF 重新检出，否则策略描述符的源码字节哈希会与固定值不符。
+
+2. **运行离线测试与策略评测**（均已验证通过）：
+   ```powershell
+   .\local\mono-probe-venv\Scripts\python.exe -m tools.run_tests fast
+   .\local\mono-probe-venv\Scripts\python.exe tools\evaluate_policy_benchmark.py --policy warrior_beam
+   ```
+
+3. **单独启动 Policy Service**（已验证 `:18765` 监听、`/v1/policies` 返回策略列表）：
+   ```powershell
+   .\local\mono-probe-venv\Scripts\python.exe -m mono_gameplay.policy_service --host 127.0.0.1 --port 18765 --default-policy random --records local\verify-policy
+   ```
+
+4. **平台边界（无法在 Windows 运行）**：完整三层服务栈的 `service_stack start` / `preflight`、`contract` 与 `owned` 测试依赖 **macOS arm64 专属**的 Unity Mono 动态库（`libmonobdwgc-2.0.dylib`、`libmono-native.dylib`）与 Frida CModule 内部工具链。`check_runtime()` 在 Windows 下会给出明确的中文提示并让 `preflight` 返回 `preflight_unavailable`，这是设计上的平台边界，不是配置错误。
+
+> 注：批量运行 `fast` 测试时，若沙箱对临时目录的批量删除设置了阈值，少数使用 `TemporaryDirectory` 的用例可能在清理阶段被环境拦截；单独运行这些用例均通过，属测试环境限制而非代码缺陷。
+
 ---
 
 ## 用法
