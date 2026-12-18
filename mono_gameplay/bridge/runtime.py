@@ -9,6 +9,7 @@ from pathlib import Path
 import queue
 import secrets
 import subprocess
+import sys
 import threading
 import time
 from typing import Any
@@ -163,16 +164,26 @@ def build_engine_script_source(
         f'#define BRIDGE_DISPATCH_TOKEN 0x{flavor_output["dispatch_method_token"]:08X}u',
     ]
 
+    is_windows = sys.platform == "win32"
+    exports = list(ENGINE_MONO_EXPORTS)
+    c_source = (builder.NATIVE_DIR / "resident_engine.c").read_text(encoding="utf-8")
+    js_name = "resident_agent.js"
+    if is_windows:
+        # Official Mono lacks Unity's private vtable accessor; use the public
+        # mono_class_vtable instead (same signature/semantics for our fixtures).
+        exports = ["mono_class_vtable" if e == "mono_unity_class_try_get_vtable" else e for e in exports]
+        c_source = c_source.replace("mono_unity_class_try_get_vtable", "mono_class_vtable")
+        js_name = "resident_agent_win.js"
     config = {
         "pid": target.pid,
         "executable": target.executable,
         "ownerNonce": verified_nonce,
         "runtimePath": runtime_path,
-        "exports": list(ENGINE_MONO_EXPORTS),
+        "exports": exports,
         "headerDefines": "\n".join(defines),
-        "cSource": (builder.NATIVE_DIR / "resident_engine.c").read_text(encoding="utf-8"),
+        "cSource": c_source,
     }
-    js_body = (builder.NATIVE_DIR / "resident_agent.js").read_text(encoding="utf-8")
+    js_body = (builder.NATIVE_DIR / js_name).read_text(encoding="utf-8")
     return "const ENGINE_CONFIG = " + json.dumps(config, separators=(",", ":")) + ";\n" + js_body
 
 
