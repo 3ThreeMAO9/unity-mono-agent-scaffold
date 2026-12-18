@@ -143,7 +143,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "preflight":
         from .bridge.session import ensure_verified_manifest
         from . import decision_protocol_v2 as wire
-        manifest = ensure_verified_manifest()
+        try:
+            manifest = ensure_verified_manifest()
+        except (FileNotFoundError, OSError) as error:
+            print(json.dumps({
+                "status": "preflight_unavailable",
+                "reason": "native_bridge_platform_boundary",
+                "message": str(error),
+            }, ensure_ascii=False, indent=2))
+            return 2
         pol, _ = policy_api.resolve_policy(args.policy, llm_reasoning_effort=effective_reasoning_effort(args))
         print(json.dumps({
             "status": "preflight_ok",
