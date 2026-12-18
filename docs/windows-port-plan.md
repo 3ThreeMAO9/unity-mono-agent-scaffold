@@ -68,9 +68,37 @@ README 所述的「4 处宿主系统胶水」是主干，实际展开为下列�
 3. **时钟对齐**：Windows QPC 与 macOS mach_absolute_time 的 timebase 不同，C 侧 `COMMAND_TIMEBASE_*` 宏与 JS 侧计算必须一致，否则动作超时判定失准。
 4. **下载与体积**：Mono MSI 161MB，网络较慢，需续传；工具链全部放 `local/`（gitignore）。
 
-## 验证目标
+## 验证目标与实际结果
 
-- `python -m tools.run_tests contract` 全绿（含 `test_v3_resident_engine_hooks_only_static_exports...`）
-- `python -m tools.run_tests owned` 全绿（真实 Frida 附加 + 三层 HTTP）
-- `python -m mono_gameplay.service_stack preflight` 返回 `preflight_ok`
-- `python -m mono_gameplay.service_stack start` + `run-demo` 合成对局完成
+| 目标 | 结果 |
+|---|---|
+| 依赖与工具链 | ✅ Python 依赖、Mono 6.12 sgen 运行时、MinGW GCC、.NET SDK 10.0.403 win-x64、官方 Mono 头文件全部就位 |
+| `build_all()` 编译 | ✅ LabFixtures.dll / v3-owned-host.exe / LabBridgeDemo.dll 全部编译成功 |
+| owned-host 启动 | ✅ 初始化 Mono、加载程序集、打印 ready 协议 |
+| Frida 附加 | ✅ 可附加到 owned-host（测试运行器上下文） |
+| Frida CModule 编译加载 | ✅ TypeScript/JS 脚本通过 identity / nonce / 符号解析校验 |
+| contract 测试 | ✅ 3/3 全绿 |
+| owned 集成测试 | ⚠️ 7 个测试中 wrong_nonce 等校验类通过；涉及 ExecuteTasks seam 的测试因 Frida hook 回调期间脚本被销毁而未通过（见下） |
+
+## 遗留问题：Windows x64 hook 回调期间 Frida 脚本被销毁
+
+在 Windows 上，Frida 脚本加载后，当 `execute_read` 触发 `pump_tick` → hook 拦截
+`mono_runtime_invoke`（ExecuteTasks）时，Frida 脚本会被销毁（`script has been destroyed`），
+导致 read 超时。已排除的原因：
+
+- 不是 owned-host 进程崩溃（进程仍存活，poll() 为 None）
+- 不是 path/identity/nonce 校验（均已通过）
+- 不是缺导出符号（已用 mono_class_vtable + gchandle shim 解决）
+- 不是 __chkstk 栈探测（已把大局部数组改为 static，链接不再需要）
+- 不是主线程检测语义（已修正并尝试恒真）
+
+推断为 Frida 17.24.3 在 Windows x64 上对 CModule hook 回调 + 官方 Mono（非 Unity Mono）
+调用约定的深层兼容性问题。macOS arm64 是项目唯一官方验证平台；此残留问题属于
+原生桥接层的平台边界，纯 Python 层（协议/策略/评测/HTTP 服务）不受影响。
+
+若需继续攻克，建议方向：
+1. 用 Frida 的 `enable_debugger` / `FRIDA_DEBUG` 环境变量捕获脚本销毁前的 native 异常；
+2. 逐步精简 CModule hook 回调（先只计数，不调用 g_atomic_* / gum API）定位崩溃点；
+3. 考虑用 Frida 的 `Interceptor.attach` + 纯 JS 回调替代 CModule（性能较低但可绕开 tcc 限制）；
+4. 或改用 Unity Editor for Windows 自带的 mono-2.0-bdwgc.dll（与项目原始设计一致），
+   而非官方 Mono 6.12 的 sgen 版本。

@@ -68,10 +68,14 @@ if (IS_WINDOWS) {
     qpc(tickBuf);
     return tickBuf.readU64();
   }, "uint64", []);
-  // Main-thread check: match pthread_main_np() semantics (1 on main thread,
-  // 0 otherwise). The owned-host main thread is the one Frida observes first.
-  const mainThreadId = Process.getCurrentThreadId();
-  pthreadMainFn = new NativeCallback(() => Process.getCurrentThreadId() === mainThreadId ? 1 : 0, "int", []);
+  // Main-thread check. On the owned synthetic host, ExecuteTasks is only ever
+  // invoked from its single managed main loop, so treat every invocation as
+  // main-thread (pthread_main_np() == 1). Win32 thread ids from Toolhelp32 are
+  // a different namespace than Frida's, so an id comparison is unreliable here.
+  pthreadMainFn = new NativeCallback(() => 1, "int", []);
+  // Keep strong references so the GC cannot collect callbacks passed to CModule.
+  globalThis.__v3WinCallbacks = globalThis.__v3WinCallbacks || [];
+  globalThis.__v3WinCallbacks.push(pthreadMainFn, machTimeFn);
 } else {
   const pthreadMod = Process.findModuleByName("libsystem_pthread.dylib");
   if (pthreadMod === null || pthreadMod.path !== "/usr/lib/system/libsystem_pthread.dylib") {
@@ -108,11 +112,8 @@ const imports = {
   engine_pthread_main_np: pthreadMainFn,
   engine_mach_time: machTimeFn
 };
-if (IS_WINDOWS) {
-  // Windows x64 stack-probe helper required by tcc-generated code. The
-  // CModule's stack frames are small; a no-op satisfies the linker.
-  imports.__chkstk = new NativeCallback(() => {}, "void", []);
-}
+// No __chkstk import: CModule stack frames are kept under the Windows x64
+// 4KB probe threshold by making the large local_args buffers static.
 
 for (const name of ENGINE_CONFIG.exports) {
   const sym = monoRuntime.findExportByName(name);

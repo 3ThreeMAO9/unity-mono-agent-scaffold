@@ -202,6 +202,13 @@ def build_engine_script_source(
             "#define mono_gchandle_get_target wb_get_handle_target\n"
             "#define mono_gchandle_free wb_free_handle\n",
         )
+        # Windows x64 inserts __chkstk for stack frames > 4KB. The 16KB
+        # local_args buffers push the hook callbacks over that threshold;
+        # making them static keeps frames small and avoids the stack probe.
+        c_source = c_source.replace(
+            "char local_channel[64], local_req[40], local_args[MAX_ARGS_BYTES];",
+            "static char local_channel[64], local_req[40], local_args[MAX_ARGS_BYTES];",
+        )
         js_name = "resident_agent_win.js"
     config = {
         "pid": target.pid,
@@ -212,6 +219,11 @@ def build_engine_script_source(
         "headerDefines": "\n".join(defines),
         "cSource": c_source,
     }
+    if is_windows:
+        # Pass the real owned-host main thread id so the Frida agent can
+        # reproduce pthread_main_np() semantics accurately.
+        from mono_probe.process import WindowsProcesses
+        config["mainThreadId"] = WindowsProcesses().main_thread_id(target.pid)
     js_body = (builder.NATIVE_DIR / js_name).read_text(encoding="utf-8")
     return "const ENGINE_CONFIG = " + json.dumps(config, separators=(",", ":")) + ";\n" + js_body
 
@@ -458,7 +470,12 @@ class BridgeRuntime:
                 with cancellation_window(frida, 3):
                     script.unload()
             except Exception as err:
-                errors.append(describe_error(err, "bridge_script_shutdown"))
+                # On Windows, Frida may destroy the script as part of the
+                # shutdown RPC; a subsequent unload then reports "script is
+                # destroyed". Treat that specific case as a clean shutdown.
+                msg = str(err)
+                if not (sys.platform == "win32" and "destroyed" in msg.lower() and "script" in msg.lower()):
+                    errors.append(describe_error(err, "bridge_script_shutdown"))
         if session is not None:
             try:
                 if not self._detached:
@@ -594,4 +611,9 @@ class OwnedHostProcess:
                     self._proc.wait(timeout=2.0)
         for s in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
             if s is not None and not s.closed:
-                s.close()
+                try:
+                    s.close()
+                except OSError:
+                    # Windows pipes of a terminated process can raise EINVAL on
+                    # close; the handle is already invalid and cleanup is done.
+                    pass

@@ -71,7 +71,9 @@
    .\local\mono-probe-venv\Scripts\python.exe -m mono_gameplay.policy_service --host 127.0.0.1 --port 18765 --default-policy random --records local\verify-policy
    ```
 
-4. **平台边界（无法在 Windows 运行）**：完整三层服务栈的 `service_stack start` / `preflight`、`contract` 与 `owned` 测试依赖 **macOS arm64 专属**的 Unity Mono 动态库（`libmonobdwgc-2.0.dylib`、`libmono-native.dylib`）与 Frida CModule 内部工具链。`check_runtime()` 在 Windows 下会给出明确的中文提示并让 `preflight` 返回 `preflight_unavailable`，这是设计上的平台边界，不是配置错误。
+4. **原生桥接层（Windows 适配进展）**：项目已将 README 所述的 4 处宿主胶水移植到 Windows x64——进程身份（`WindowsProcesses`）、文件锁（`platform_compat` 的 msvcrt flock）、Frida 模块名（`resident_agent_win.js`）、时钟与编译链（QPC + MinGW GCC）。`contract` 测试 3/3 全绿；`build_all()` 能编译出自建靶机 `v3-owned-host.exe` 与两个 C# 程序集；`owned` 测试中的进程启动、Frida 附加、CModule 编译加载、nonce 校验均通过。
+
+   但完整 `owned` 集成（ExecuteTasks seam 上的真实读写）在 Windows 上仍有残留问题：Frida hook 回调期间脚本被销毁，导致读取超时。这被判定为 Frida 17.24.3 Windows x64 与官方 Mono（非 Unity Mono）组合的深层兼容性边界，纯 Python 层不受影响。详细状态与后续攻克方向见 [`docs/windows-port-plan.md`](docs/windows-port-plan.md)。
 
 > 注：批量运行 `fast` 测试时，若沙箱对临时目录的批量删除设置了阈值，少数使用 `TemporaryDirectory` 的用例可能在清理阶段被环境拦截；单独运行这些用例均通过，属测试环境限制而非代码缺陷。
 

@@ -76,6 +76,39 @@ class WindowsProcesses:
         self._ctypes = ctypes
         self._wintypes = wintypes
 
+    def main_thread_id(self, pid: int) -> int:
+        """Return the process's first (main) thread id via Toolhelp32."""
+        ctypes = self._ctypes
+        wintypes = self._wintypes
+        TH32CS_SNAPTHREAD = 0x4
+        snapshot = self._k32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, pid)
+        if snapshot == -1:  # INVALID_HANDLE_VALUE
+            return 0
+        try:
+            class THREADENTRY32(ctypes.Structure):
+                _fields_ = [
+                    ("dwSize", wintypes.DWORD),
+                    ("cntUsage", wintypes.DWORD),
+                    ("th32ThreadID", wintypes.DWORD),
+                    ("th32OwnerProcessID", wintypes.DWORD),
+                    ("tpBasePri", wintypes.LONG),
+                    ("tpDeltaPri", wintypes.LONG),
+                    ("dwFlags", wintypes.DWORD),
+                ]
+            self._k32.Thread32First.argtypes = [wintypes.HANDLE, ctypes.POINTER(THREADENTRY32)]
+            self._k32.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.POINTER(THREADENTRY32)]
+            entry = THREADENTRY32()
+            entry.dwSize = ctypes.sizeof(THREADENTRY32)
+            if self._k32.Thread32First(snapshot, ctypes.byref(entry)):
+                while True:
+                    if entry.th32OwnerProcessID == pid:
+                        return int(entry.th32ThreadID)
+                    if not self._k32.Thread32Next(snapshot, ctypes.byref(entry)):
+                        break
+            return 0
+        finally:
+            self._k32.CloseHandle(snapshot)
+
     @staticmethod
     def _filetime_epoch_us(ft) -> int:
         raw = (ft.dwHighDateTime << 32) | ft.dwLowDateTime
