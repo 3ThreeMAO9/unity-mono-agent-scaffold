@@ -211,6 +211,8 @@ def install() -> None:
     _real_is_symlink = _Path.is_symlink
     _real_unlink = _Path.unlink
     _real_rmdir = _Path.rmdir
+    _real_resolve = _Path.resolve
+    _fake_targets = {}  # normalized link path -> target Path
 
     def unlink(self, missing_ok=False):
         key = _norm(self)
@@ -221,11 +223,13 @@ def install() -> None:
             _real_rmdir(self)
             with _lock:
                 _fake_links.discard(key)
+                _fake_targets.pop(key, None)
             return None
         result = _real_unlink(self, missing_ok=missing_ok)
         if is_fake:
             with _lock:
                 _fake_links.discard(key)
+                _fake_targets.pop(key, None)
         return result
 
     def symlink_to(self, target, target_is_directory=False, **kwargs):
@@ -239,7 +243,9 @@ def install() -> None:
                 if not self.exists():
                     self.write_bytes(b"")
             with _lock:
-                _fake_links.add(_norm(self))
+                key = _norm(self)
+                _fake_links.add(key)
+                _fake_targets[key] = _Path(target)
             return self
 
     def is_symlink(self):
@@ -248,9 +254,31 @@ def install() -> None:
                 return True
         return _real_is_symlink(self)
 
+    def resolve(self, strict=False):
+        key = _norm(self)
+        with _lock:
+            # A descendant of a fake link resolves through that link's target.
+            best_link, best_target = None, None
+            for link, target in _fake_targets.items():
+                if key == link or key.startswith(link + "\\") or key.startswith(link + "/"):
+                    if best_link is None or len(link) > len(best_link):
+                        best_link, best_target = link, target
+            target = best_target
+        if target is not None:
+            # Behave like a real symlink: resolve() points at the target,
+            # including for descendants like <link>/report.json.
+            # both `key` and `best_link` are normcase() absolute paths
+            tail = key[len(best_link):].lstrip("\\/") if key.startswith(best_link) else ""
+            try:
+                return _real_resolve(target / tail, strict=strict) if tail else _real_resolve(target, strict=strict)
+            except (ValueError, OSError):
+                return _real_resolve(target, strict=strict)
+        return _real_resolve(self, strict=strict)
+
     _Path.symlink_to = symlink_to
     _Path.is_symlink = is_symlink
     _Path.unlink = unlink
+    _Path.resolve = resolve
 
     # Python 3.13's Path.stat()/lstat() call nt.stat/nt.lstat directly instead
     # of os.stat/os.lstat, bypassing the overlays above. Route them back.
