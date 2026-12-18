@@ -173,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         "--host", args.host, "--port", str(args.policy_port),
         "--default-policy", args.policy,
         "--records", str(run_dir / "policy"),
-        "--log-level", args.log_level,
+        "--log-level", args.log_level or "info",
     ]
     if args.seed is not None:
         pol_cmd.extend(["--seed", str(args.seed)])
@@ -189,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.executable, "-m", "mono_gameplay.game_service",
         "--host", args.host, "--port", str(args.game_port),
         "--latest-state-port", str(args.read_port),
-        "--log-level", args.log_level,
+        "--log-level", args.log_level or "info",
     ]
 
     pol_child = _ChildProc("policy_service", pol_cmd, run_dir)
