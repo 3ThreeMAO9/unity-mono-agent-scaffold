@@ -69,7 +69,7 @@ class Trace:
         bridge = value.get("bridge") if type(value) is dict else None
         native = value.get("native") if type(value) is dict else None
         progress.emit("debug_evidence", stage=stage, request_id=self.request_id, sequence=self.sequence,
-                      evidence=str(self.path.relative_to(p.ROOT)),
+                      evidence=self.path.relative_to(p.ROOT).as_posix(),
                       state=bridge.get("state") if type(bridge) is dict else None,
                       reason=bridge.get("reason") if type(bridge) is dict else None,
                       native_error=native.get("error") if type(native) is dict else None,
@@ -78,7 +78,7 @@ class Trace:
 
     def export(self):
         return {"level": "debug" if self.enabled else "info", "records": self.sequence, "bytes": self.bytes,
-                "file": str(self.path.relative_to(p.ROOT)) if self.sequence else None,
+                "file": self.path.relative_to(p.ROOT).as_posix() if self.sequence else None,
                 "complete": self.complete, "error": self.error,
                 "fresh_game_read_performed_by_logger": False, "game_input_sent_by_logger": False}
 
@@ -95,4 +95,4 @@ def reference(stage, path, **facts):
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError as error:
         raise ProbeError("decision_debug_source", "Original debug evidence could not be read.") from error
-    progress.emit("debug_source", stage=stage, source=str(path.relative_to(p.ROOT)), sha256=digest, **facts)
+    progress.emit("debug_source", stage=stage, source=path.relative_to(p.ROOT).as_posix(), sha256=digest, **facts)

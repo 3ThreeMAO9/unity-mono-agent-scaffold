@@ -16,3 +16,4 @@ benchmark/llm-tests/*/runs/
 .ruff_cache/
 .coverage
 htmlcov/
+*.egg-info/
